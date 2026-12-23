@@ -1,0 +1,55 @@
+name: 音檔更新（例句 AI 語音、新考卷的聽力音檔）
+on:
+  schedule:
+    - cron: '17 */3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audio.yml', 'tools/**']
+permissions:
+  contents: write
+concurrency: { group: audio, cancel-in-progress: false }
+jobs:
+  audio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+      - name: 主倉庫（句子、程式、新的聽力音檔）
+        uses: actions/checkout@v4
+        with:
+          repository: kent70188-oss/english-practice
+          path: _app
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /desktop/core/
+            /desktop/renderer/*.js
+            /desktop/renderer/*.json
+            /desktop/tools/web_ex_audio.py
+            /data/v7000_ex.json*
+            /data/media/
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - name: 還有沒錄的句子嗎
+        id: chk
+        run: |
+          set +e
+          python _app/desktop/tools/web_ex_audio.py _app/data --out exsay --check; r=$?
+          if [ $r = 0 ]; then echo todo=1 >> $GITHUB_OUTPUT; elif [ $r = 3 ]; then echo todo=0 >> $GITHUB_OUTPUT; else exit $r; fi
+      # torch 2.16 拿掉 torch.jit.script，kokoro 用到的 curated-transformers 會打不開，先固定舊版
+      - if: steps.chk.outputs.todo == '1'
+        run: sudo apt-get update -q && sudo apt-get install -y -q espeak-ng ffmpeg && pip install -q "kokoro>=0.9" "torch<2.16" soundfile numpy
+      - if: steps.chk.outputs.todo == '1'
+        run: python _app/desktop/tools/web_ex_audio.py _app/data --out exsay --minutes 50
+      - name: 複製新的聽力音檔、重做清單
+        run: python tools/index.py _app
+      - name: 存檔
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add exsay media files.json
+          git diff --cached --quiet && exit 0
+          git commit -qm "音檔更新（$(TZ=Asia/Taipei date +%F)）"
+          for i in 1 2 3 4; do git pull -q --rebase && git push -q && exit 0; git rebase --abort 2>/dev/null; sleep 8; done
+          exit 1
