@@ -21,6 +21,7 @@ def dump(p, d):
 
 
 dump(root / "media" / "index.json", sorted(f.relative_to(root).as_posix() for f in (root / "media").rglob("*.mp3")))
-files = sorted(f for d in ("exsay", "media") for f in (root / d).rglob("*") if f.is_file() and f.suffix in (".mp3", ".json"))
+# 2026-12-25 主倉庫網站快滿了：考卷 PDF（papers/<考卷>/paper.pdf、answer.pdf）也搬來這裡
+files = sorted(f for d in ("exsay", "media", "papers") if (root / d).exists() for f in (root / d).rglob("*") if f.is_file() and f.suffix in (".mp3", ".json", ".pdf"))
 dump(root / "files.json", {f.relative_to(root).as_posix(): f.stat().st_size for f in files})
 print(len(files), "個檔案", sum(f.stat().st_size for f in files) // 10**6, "MB")
