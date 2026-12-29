@@ -58,5 +58,4 @@ jobs:
           git add exsay newssay media papers files.json
           git diff --cached --quiet && exit 0
           git commit -qm "音檔更新（$(TZ=Asia/Taipei date +%F)）"
-          for i in 1 2 3 4; do git pull -q --rebase && git push -q && exit 0; git rebase --abort 2>/dev/null; sleep 8; done
-          exit 1
+          sh .github/sync-push.sh 6
