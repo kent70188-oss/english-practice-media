@@ -1,0 +1,80 @@
+name: 整本書的語音（放 Release 下載區，不佔倉庫）
+# .github/book-now 寫書的代號，改了就跑。一章錄好就存一章；中斷了再跑一次，只補沒錄的
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/book-now']
+permissions:
+  contents: write
+concurrency: { group: book, cancel-in-progress: false }
+env:
+  HF: https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/1939ad2a8e416c0acfeecc08a694d14ef25f2231
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    outputs: { book: '${{ steps.a.outputs.book }}', title: '${{ steps.a.outputs.title }}', todo: '${{ steps.a.outputs.todo }}' }
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: .github }
+      - id: a
+        run: |
+          B=$(sed -n 1p .github/book-now); REF=$(sed -n 2p .github/book-now)
+          echo "$B" | grep -Eq '^[a-z0-9-]+$'
+          git clone -q --depth 1 --filter=blob:none --sparse -b "$REF" https://github.com/kent70188-oss/english-practice _app
+          (cd _app && git sparse-checkout set --no-cone /desktop/tools/ /desktop/renderer/ /data/books/index.json)
+          gh release view "book-$B" >/dev/null 2>&1 || gh release create "book-$B" --latest=false -t "整本語音 $B" -n "給英文練習 App 匯入用。書是公版書，聲音用開源的 Kokoro 合成。"
+          gh release view "book-$B" --json assets -q '.assets[].name' > have
+          node _app/desktop/tools/book_voice.mjs _app/data "$B" list > all
+          python3 - "$B" >> $GITHUB_OUTPUT <<'P'
+          import json, sys
+          b, have = sys.argv[1], set(open('have').read().split())
+          t = next(x['zh'] for x in json.load(open('_app/data/books/index.json'))['books'] if x['id'] == b)
+          print('book=' + b); print('title=' + t)
+          print('todo=' + json.dumps([n for n in json.load(open('all')) if f'{b}-{n}.epv' not in have and f'{b}.epv' not in have]))
+          P
+  rec:
+    needs: list
+    if: needs.list.outputs.todo != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix: { n: '${{ fromJSON(needs.list.outputs.todo) }}' }
+    env: { B: '${{ needs.list.outputs.book }}', T: '${{ needs.list.outputs.title }}', N: '${{ matrix.n }}' }
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: "voice\n.github" }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: |
+          git clone -q --depth 1 --filter=blob:none --sparse -b "$(sed -n 2p .github/book-now)" https://github.com/kent70188-oss/english-practice _app
+          (cd _app && git sparse-checkout set --no-cone /desktop/ "/data/books/$B/")
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install -q numpy==2.6.0 onnxruntime==1.32.0
+          mkdir model && cd model
+          curl -sfL --retry 5 -o model.onnx "$HF/onnx/model.onnx"
+          curl -sfL --retry 5 -o tokenizer.json "$HF/tokenizer.json"
+          curl -sfL --retry 5 -o af_heart.bin "$HF/voices/af_heart.bin"
+          echo "8fbea51ea711f2af382e88c833d9e288c6dc82ce5e98421ea61c058ce21a34cb  model.onnx" | sha256sum -c
+          echo "d583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b  af_heart.bin" | sha256sum -c
+      - run: |
+          node _app/desktop/tools/book_voice.mjs _app/data "$B" "$N" voice/phones.txt.gz p.json
+          python _app/desktop/tools/book_voice.py rec p.json model "$B-$N.epv" "$B" "$T" "$N"
+          for i in 1 2 3 4 5; do gh release upload "book-$B" "$B-$N.epv" --clobber && exit 0; sleep 15; done; exit 1
+  pack:
+    needs: [list, rec]
+    if: ${{ !cancelled() && needs.rec.result == 'success' }}
+    runs-on: ubuntu-latest
+    env: { B: '${{ needs.list.outputs.book }}' }
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: .github }
+      - run: |
+          git clone -q --depth 1 --filter=blob:none --sparse -b "$(sed -n 2p .github/book-now)" https://github.com/kent70188-oss/english-practice _app
+          (cd _app && git sparse-checkout set --no-cone /desktop/tools/ /desktop/renderer/ /data/books/index.json)
+          mkdir p && gh release download "book-$B" -D p -p "$B-*.epv"
+          test "$(ls p | wc -l)" = "$(node _app/desktop/tools/book_voice.mjs _app/data "$B" list | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))')"
+          python3 _app/desktop/tools/book_voice.py pack "$B.epv" p/*.epv
+          gh release upload "book-$B" "$B.epv" --clobber
