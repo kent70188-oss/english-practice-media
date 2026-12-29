@@ -1,0 +1,89 @@
+name: 字典其他字、片語的發音（16 台同時錄，錄完包成 wordsay/d/）
+# 改 .github/dict-now 就跑一次。錄好只上傳音檔包，不改 wordsay/index.json：檢查過才由人加上 "#d" 讓 App 開始用
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/dict-now']
+permissions:
+  contents: write
+concurrency: { group: dict, cancel-in-progress: false }
+env:
+  HF: https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/1939ad2a8e416c0acfeecc08a694d14ef25f2231
+jobs:
+  rec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        m: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    steps:
+      - name: 主倉庫（字典、程式）
+        uses: actions/checkout@v4
+        with:
+          repository: kent70188-oss/english-practice
+          path: _app
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /desktop/
+            /data/dict/
+            /data/v7000_*
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install -q numpy==2.6.0 onnxruntime==1.32.0
+          mkdir model && cd model
+          curl -sfL --retry 5 -o model.onnx "$HF/onnx/model.onnx"
+          curl -sfL --retry 5 -o tokenizer.json "$HF/tokenizer.json"
+          curl -sfL --retry 5 -o af_heart.bin "$HF/voices/af_heart.bin"
+          echo "8fbea51ea711f2af382e88c833d9e288c6dc82ce5e98421ea61c058ce21a34cb  model.onnx" | sha256sum -c
+          echo "d583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b  af_heart.bin" | sha256sum -c
+      - name: 錄音（一台分 4 份）
+        run: |
+          mkdir -p ws rec; pids=
+          for j in 0 1 2 3; do
+            python _app/desktop/tools/word_voice.py ws model --dict _app/data rec --part $(( ${{ matrix.m }} * 4 + j ))/64 & pids="$pids $!"
+          done
+          for p in $pids; do wait $p || exit 1; done
+          rm -f rec/tmp*.mp3; ls rec | wc -l; tar cf rec.tar rec
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rec-${{ matrix.m }}
+          path: rec.tar
+          retention-days: 2
+  pack:
+    needs: rec
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: 主倉庫（字典、程式）
+        uses: actions/checkout@v4
+        with:
+          repository: kent70188-oss/english-practice
+          path: _app
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /desktop/
+            /data/dict/
+            /data/v7000_*
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          path: parts
+      - name: 打包、存檔（少一個字就會停下來）
+        run: |
+          for f in parts/*/rec.tar; do tar xf "$f"; done
+          python _app/desktop/tools/word_voice.py wordsay none --dict _app/data rec
+          git checkout -q wordsay/index.json
+          test "$(ls wordsay/d | wc -l)" = 4096; du -sm wordsay/d
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add wordsay/d
+          git commit -qm "字典其他字、片語的發音（檢查過才啟用）"
+          for i in 1 2 3 4 5 6; do git pull -q --rebase --autostash && git push -q && exit 0; git rebase --abort 2>/dev/null; sleep 10; done
+          exit 1
