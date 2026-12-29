@@ -25,3 +25,9 @@ dump(root / "media" / "index.json", sorted(f.relative_to(root).as_posix() for f 
 files = sorted(f for d in ("exsay", "newssay", "wordsay", "media", "papers") if (root / d).exists() for f in (root / d).rglob("*") if f.is_file() and f.suffix in (".mp3", ".json", ".pdf"))
 dump(root / "files.json", {f.relative_to(root).as_posix(): f.stat().st_size for f in files})
 print(len(files), "個檔案", sum(f.stat().st_size for f in files) // 10**6, "MB")
+# GitHub Pages 的網站上限 1 GB：快滿時停下來（不存檔、工作顯示失敗），不要塞爆
+LIMIT = 950
+total = sum(f.stat().st_size for f in root.rglob("*") if f.is_file() and not {".git", "_app"} & set(f.relative_to(root).parts)) // 10**6
+print("倉庫共", total, "MB，上限", LIMIT)
+if total > LIMIT:
+    sys.exit(f"倉庫 {total} MB，超過 {LIMIT} MB：先清掉不用的，或把一部分搬到另一個倉庫")
