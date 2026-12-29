@@ -1,7 +1,7 @@
-name: 音檔更新（例句 AI 語音、新考卷的聽力音檔）
+name: 音檔更新（今日時事、例句的語音，新考卷的聽力音檔）
 on:
   schedule:
-    - cron: '17 */3 * * *'
+    - cron: '47 * * * *'   # 每小時看一次有沒有新的時事；沒有就 1 分鐘內結束
   workflow_dispatch:
   push:
     branches: [main]
@@ -28,6 +28,7 @@ jobs:
             /desktop/renderer/*.json
             /desktop/tools/web_ex_audio.py
             /data/v7000_ex.json*
+            /data/news.json
             /data/media/
       - uses: actions/setup-python@v5
         with: { python-version: '3.11' }
@@ -36,19 +37,25 @@ jobs:
         run: |
           set +e
           python _app/desktop/tools/web_ex_audio.py _app/data --out exsay --check; r=$?
-          if [ $r = 0 ]; then echo todo=1 >> $GITHUB_OUTPUT; elif [ $r = 3 ]; then echo todo=0 >> $GITHUB_OUTPUT; else exit $r; fi
+          python _app/desktop/tools/web_ex_audio.py _app/data --news --out newssay --check; n=$?
+          for x in $r $n; do [ $x = 0 ] || [ $x = 3 ] || exit $x; done
+          if [ $r = 0 ] || [ $n = 0 ]; then echo todo=1 >> $GITHUB_OUTPUT; else echo todo=0 >> $GITHUB_OUTPUT; fi
       # torch 2.16 拿掉 torch.jit.script，kokoro 用到的 curated-transformers 會打不開，先固定舊版
       - if: steps.chk.outputs.todo == '1'
         run: sudo apt-get update -q && sudo apt-get install -y -q espeak-ng ffmpeg && pip install -q "kokoro>=0.9" "torch<2.16" soundfile numpy
       - if: steps.chk.outputs.todo == '1'
-        run: python _app/desktop/tools/web_ex_audio.py _app/data --out exsay --minutes 50
+        run: |
+          python _app/desktop/tools/web_ex_audio.py _app/data --news --out newssay --minutes 40
+          python _app/desktop/tools/web_ex_audio.py _app/data --out exsay --minutes 20
+      - if: steps.chk.outputs.todo == '0'   # 沒有新的也要更新日期、清掉過期的
+        run: python _app/desktop/tools/web_ex_audio.py _app/data --news --out newssay
       - name: 複製新的聽力音檔、重做清單
         run: python tools/index.py _app
       - name: 存檔
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add exsay media papers files.json
+          git add exsay newssay media papers files.json
           git diff --cached --quiet && exit 0
           git commit -qm "音檔更新（$(TZ=Asia/Taipei date +%F)）"
           for i in 1 2 3 4; do git pull -q --rebase && git push -q && exit 0; git rebase --abort 2>/dev/null; sleep 8; done
